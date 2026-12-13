@@ -15,6 +15,12 @@ namespace SpawnDev.UnitTesting
         public bool Success => ExitCode == 0;
         public string Text => string.IsNullOrWhiteSpace(StdOut) ? StdErr ?? "" : StdOut ?? "";
         /// <summary>
+        /// How long to wait, after the process exits, for its output streams to end. Long on purpose: a process that
+        /// has exited has written everything, and only a loaded machine delays the end of its stream; a short limit
+        /// drops the last lines. Only a child process that keeps the handle open reaches it.
+        /// </summary>
+        public static int OutputDrainTimeoutMs { get; set; } = 120_000;
+        /// <summary>
         /// Runs <paramref name="exePath"/> (an exe, or a .dll through <c>dotnet</c>) and captures its output.
         /// </summary>
         /// <param name="exePath">The program, or a .dll to run with <c>dotnet</c>.</param>
@@ -98,10 +104,14 @@ namespace SpawnDev.UnitTesting
                 {
                     // Drain both redirected streams to EOF so the final lines (notably the
                     // trailing "TEST: {json}" result) are captured before we read the builders.
-                    // Bounded by a 5s cap so a child still holding the handle can't hang us.
-                    await Task.WhenAny(
-                        Task.WhenAll(outDoneTcs.Task, errDoneTcs.Task),
-                        Task.Delay(5000)).ConfigureAwait(false);
+                    // The cap only guards against a grandchild that inherited the handle and keeps
+                    // it open. It was 5 s, and on a loaded machine the EOF of a process that had
+                    // already exited arrived later than that: the result line was lost and a
+                    // passing test read as "exited with code 0 without reporting a result" (3 tests
+                    // in the ILGPU 5.4.75 gate on a 4-core i7-4770, 2026-12-13; each passed alone).
+                    var drained = Task.WhenAll(outDoneTcs.Task, errDoneTcs.Task);
+                    if (await Task.WhenAny(drained, Task.Delay(OutputDrainTimeoutMs)).ConfigureAwait(false) != drained)
+                        errorBuilder.AppendLine($"[ProcessRunner] the process exited but its output did not end within {OutputDrainTimeoutMs / 1000} s (a child process may hold it open); the output may be incomplete.");
                     // Timed wait — no-arg WaitForExit() can hang if child processes
                     // inherited redirected stream handles and are still running.
                     proc.WaitForExit(5000);
