@@ -14,7 +14,17 @@ namespace SpawnDev.UnitTesting
         public string Summary => $"ExitCode: {ExitCode}, StdOut: {StdOut}, StdErr: {StdErr}";
         public bool Success => ExitCode == 0;
         public string Text => string.IsNullOrWhiteSpace(StdOut) ? StdErr ?? "" : StdOut ?? "";
-        public static async Task<ProcessRunner> Run(string exePath, string args = "", int timeout = 30_000)
+        /// <summary>
+        /// Runs <paramref name="exePath"/> (an exe, or a .dll through <c>dotnet</c>) and captures its output.
+        /// </summary>
+        /// <param name="exePath">The program, or a .dll to run with <c>dotnet</c>.</param>
+        /// <param name="args">Its command line.</param>
+        /// <param name="timeout">Milliseconds before the process tree is killed.</param>
+        /// <param name="priority">The process's priority class, set as soon as it starts; null keeps the default (Normal).
+        /// A harness that runs CPU-heavy test processes beside a latency-bound lane passes BelowNormal: the test processes
+        /// still take every idle cycle, but no longer starve the lane (PlaywrightMultiTest on a 4-core / 8-thread i7-4770, 2026-12-13:
+        /// four CPU-accelerator test processes left the browser lane's Playwright driver 6-12 s stalls between 0.5 s tests).</param>
+        public static async Task<ProcessRunner> Run(string exePath, string args = "", int timeout = 30_000, ProcessPriorityClass? priority = null)
         {
             var ret = new ProcessRunner();
             var psi = new ProcessStartInfo
@@ -71,6 +81,11 @@ namespace SpawnDev.UnitTesting
                 proc.Exited += (s, e) => exitTcs.TrySetResult(true);
 
                 proc.Start();
+                if (priority is { } priorityClass)
+                {
+                    // Best effort: a process that already exited, or a platform that refuses the change, keeps its default.
+                    try { proc.PriorityClass = priorityClass; } catch (Exception) { }
+                }
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
 
