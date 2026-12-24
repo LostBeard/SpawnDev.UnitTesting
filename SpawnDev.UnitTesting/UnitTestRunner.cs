@@ -102,6 +102,8 @@ namespace SpawnDev.UnitTesting
         /// Default timeout in milliseconds for each test. Default is 30000 (30 seconds).
         /// Set to 0 to disable timeout.
         /// Can also be set per-test via TestMethodAttribute.Timeout.
+        /// The time counts from the call of the test method, for each attempt, so work before the first await and tests without
+        /// one count too. A test that blocks the thread cannot be interrupted: it fails when it has ended.
         /// </summary>
         public int DefaultTimeoutMs { get; set; } = 30000;
 
@@ -444,12 +446,14 @@ namespace SpawnDev.UnitTesting
                 }
                 try
                 {
+                    var attemptStart = sw.ElapsedMilliseconds;
                     var ret = method!.Invoke(testInstance, null);
                     if (ret is Task task)
                     {
                         if (timeoutMs > 0)
                         {
-                            var timeoutTask = Task.Delay(timeoutMs);
+                            // What the test did before its first await counts too
+                            var timeoutTask = Task.Delay((int)Math.Max(0, timeoutMs - (sw.ElapsedMilliseconds - attemptStart)));
                             var completed = await Task.WhenAny(task, timeoutTask);
                             if (completed == timeoutTask)
                             {
@@ -460,7 +464,7 @@ namespace SpawnDev.UnitTesting
                                 bool finished = await Task.WhenAny(task, Task.Delay(graceMs)) == task;
                                 if (finished) _ = task.Exception;   // observe it; the timeout is what gets reported
                                 throw new TimeoutException(finished
-                                    ? $"Test exceeded timeout of {timeoutMs}ms (it finished after {sw.ElapsedMilliseconds}ms; the next test waited for it)"
+                                    ? $"Test exceeded timeout of {timeoutMs}ms (it finished after {sw.ElapsedMilliseconds - attemptStart}ms; the next test waited for it)"
                                     : $"Test exceeded timeout of {timeoutMs}ms (still running {graceMs}ms later; later tests may overlap it)");
                             }
                             await task;
@@ -487,6 +491,9 @@ namespace SpawnDev.UnitTesting
                     {
                         test.ResultText = retStr;
                     }
+                    var attemptMs = sw.ElapsedMilliseconds - attemptStart;
+                    if (timeoutMs > 0 && attemptMs > timeoutMs)
+                        throw new TimeoutException($"Test exceeded timeout of {timeoutMs}ms (it passed, after {attemptMs}ms)");
                     test.Result = TestResult.Success;
                 }
                 catch (UnsupportedTestException ex)
